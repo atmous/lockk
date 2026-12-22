@@ -37,7 +37,7 @@ h2{font-size:14px;color:#7d8791;margin:30px 0 6px;font-weight:600}
 <div id="admin" style="display:none">
 <input type="text" id="title" placeholder="标题（只在管理界面可见，加密存储）">
 <div style="height:10px"></div>
-<textarea id="text" placeholder="便签内容，支持 Markdown 原文"></textarea>
+<textarea id="text" placeholder="便签内容，支持 Markdown 原文（单条最大 100KB）"></textarea>
 <div class="row">
 <button id="create">创建便签</button>
 <button class="ghost" id="logout">退出</button>
@@ -113,6 +113,7 @@ async function initAuth(){
 $('logout').onclick=()=>{sessionStorage.removeItem('enote-token');location.reload();};
 $('create').onclick=async()=>{
   const text=$('text').value;if(!text)return;
+  if(new Blob([text]).size>100000){$('err').textContent='单条最大 100KB，当前超了。';return;}
   const noteKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']);
   const data=await encWith(noteKey,text);
   const rawKey=b64u(await crypto.subtle.exportKey('raw',noteKey));
