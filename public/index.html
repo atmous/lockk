@@ -65,8 +65,9 @@ async function derive(pw,salt){
   const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},km,256);
   return bits;
 }
+let instanceSalt=null,currentAuthKey='';
 async function vaultKey(pw){
-  const bits=await derive(pw,'lockk-vault-v1');
+  const bits=await derive(pw,instanceSalt?'lockk-vault-v2:'+instanceSalt:'lockk-vault-v1');
   return crypto.subtle.importKey('raw',bits,{name:'AES-GCM'},false,['encrypt','decrypt']);
 }
 async function encWith(key,plain){
@@ -102,17 +103,18 @@ if(rm&&location.hash.length>10){
   initAuth();
 }
 async function initAuth(){
-  const {forceChange}=await (await fetch('/api/status')).json();
+  const st=await (await fetch('/api/status')).json();
+  const forceChange=st.forceChange;instanceSalt=st.salt||null;
   $('auth').style.display='block';
   $('authHint').textContent=forceChange?'初始密码 123456，登录后强制改':'';
   $('loginBtn').onclick=async()=>{
     const pw=$('pw').value;
     if(!pw)return;
-    const authKey=b64u(await derive(pw,'lockk-auth-v1'));
+    const authKey=b64u(await derive(pw,instanceSalt?'lockk-auth-v2:'+instanceSalt:'lockk-auth-v1'));
     const r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({authKey})});
     if(!r.ok){$('authErr').textContent='密码不对。';return;}
     const res=await r.json();
-    token=res.token;sessionStorage.setItem('lockk-token',token);
+    token=res.token;sessionStorage.setItem('lockk-token',token);currentAuthKey=authKey;
     vk=await vaultKey(pw);
     $('auth').style.display='none';
     if(res.mustChange){$('change').style.display='block';}
@@ -124,20 +126,25 @@ async function initAuth(){
     if(np.length<12){$('changeErr').textContent='新密码至少 12 位，建议随机强密码。';return;}
     if(np==='123456'){$('changeErr').textContent='不能还用初始密码。';return;}
     const newVk=await vaultKey(np);
-    // rewrap note metadata under the new password first
+    // collect rewrapped metadata; the server applies meta + password +
+    // session revocation in one batch, so a failure changes nothing
+    const metas=[];
     const lr=await api('/api/notes');
     if(lr.ok){
       const {notes}=await lr.json();
       for(const n of notes){
         try{
           const plain=await decWith(vk,n.meta);
-          await api('/api/notes/'+n.code+'/meta',{method:'POST',body:JSON.stringify({meta:await encWith(newVk,plain)})});
+          metas.push({code:n.code,meta:await encWith(newVk,plain)});
         }catch(e){}
       }
     }
-    const newAuthKey=b64u(await derive(np,'lockk-auth-v1'));
-    const r=await api('/api/password',{method:'POST',body:JSON.stringify({newAuthKey})});
-    if(!r.ok){$('changeErr').textContent='改密码失败。';return;}
+    const newAuthKey=b64u(await derive(np,instanceSalt?'lockk-auth-v2:'+instanceSalt:'lockk-auth-v1'));
+    const r=await api('/api/password',{method:'POST',body:JSON.stringify({currentAuthKey,newAuthKey,metas})});
+    if(!r.ok){$('changeErr').textContent='改密码失败，什么都没改。';return;}
+    const res=await r.json();
+    if(res.token){token=res.token;sessionStorage.setItem('lockk-token',token);}
+    currentAuthKey=newAuthKey;
     vk=newVk;
     $('change').style.display='none';$('admin').style.display='block';
     loadList();
