@@ -22,6 +22,21 @@ async function getSetting(env, k) {
   const r = await env.DB.prepare("SELECT v FROM settings WHERE k=?").bind(k).first();
   return r ? r.v : null;
 }
+async function deriveAuthKey(pw) {
+  const km = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: enc.encode("lockk-auth-v1"), iterations: 100000, hash: "SHA-256" }, km, 256);
+  return btoa(String.fromCharCode(...new Uint8Array(bits))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function ensureSeed(env) {
+  if (await getSetting(env, "verifier")) return;
+  const secret = [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, "0")).join("");
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO settings(k,v) VALUES('verifier',?)").bind(await sha256hex(await deriveAuthKey("123456"))),
+    env.DB.prepare("INSERT INTO settings(k,v) VALUES('secret',?)").bind(secret),
+    env.DB.prepare("INSERT INTO settings(k,v) VALUES('force_change','1')"),
+  ]);
+}
 async function authed(req, env) {
   const t = (req.headers.get("authorization") || "").replace(/^Bearer /, "");
   const [exp, sig] = t.split(".");
@@ -34,19 +49,9 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const p = url.pathname;
+    await ensureSeed(env);
     if (p === "/api/status") {
-      return json({ bootstrapped: !!(await getSetting(env, "verifier")) });
-    }
-    if (p === "/api/bootstrap" && req.method === "POST") {
-      if (await getSetting(env, "verifier")) return json({ error: "already set up" }, 409);
-      const { authKey } = await req.json().catch(() => ({}));
-      if (!authKey || authKey.length < 32) return json({ error: "bad key" }, 400);
-      const secret = [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, "0")).join("");
-      await env.DB.batch([
-        env.DB.prepare("INSERT INTO settings(k,v) VALUES('verifier',?)").bind(await sha256hex(authKey)),
-        env.DB.prepare("INSERT INTO settings(k,v) VALUES('secret',?)").bind(secret),
-      ]);
-      return json({ ok: true });
+      return json({ forceChange: (await getSetting(env, "force_change")) === "1" });
     }
     if (p === "/api/login" && req.method === "POST") {
       const { authKey } = await req.json().catch(() => ({}));
@@ -54,7 +59,7 @@ export default {
       if (!verifier || !authKey || await sha256hex(authKey) !== verifier) return json({ error: "wrong password" }, 401);
       const exp = String(Date.now() + 7 * 864e5);
       const token = exp + "." + await hmacHex(await getSetting(env, "secret"), exp);
-      return json({ token });
+      return json({ token, mustChange: (await getSetting(env, "force_change")) === "1" });
     }
     // public read by short code: returns ciphertext only
     const nm = p.match(/^\/api\/n\/([a-z0-9]{6})$/);
@@ -64,8 +69,27 @@ export default {
       await env.DB.prepare("UPDATE notes SET views=views+1 WHERE code=?").bind(nm[1]).run();
       return json({ data: row.data });
     }
+    if (p === "/api/password" && req.method === "POST") {
+      if (!await authed(req, env)) return json({ error: "unauthorized" }, 401);
+      const { newAuthKey } = await req.json().catch(() => ({}));
+      if (!newAuthKey || newAuthKey.length < 32) return json({ error: "bad key" }, 400);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE settings SET v=? WHERE k='verifier'").bind(await sha256hex(newAuthKey)),
+        env.DB.prepare("UPDATE settings SET v='0' WHERE k='force_change'"),
+      ]);
+      return json({ ok: true });
+    }
     if (p.startsWith("/api/notes")) {
       if (!await authed(req, env)) return json({ error: "unauthorized" }, 401);
+      const mm = p.match(/^\/api\/notes\/([a-z0-9]{6})\/meta$/);
+      if (mm && req.method === "POST") {
+        const { meta } = await req.json().catch(() => ({}));
+        if (typeof meta !== "string") return json({ error: "bad meta" }, 400);
+        await env.DB.prepare("UPDATE notes SET meta=? WHERE code=?").bind(meta, mm[1]).run();
+        return json({ ok: true });
+      }
+      if ((await getSetting(env, "force_change")) === "1" && req.method !== "GET")
+        return json({ error: "password change required" }, 403);
       if (p === "/api/notes" && req.method === "GET") {
         const { results } = await env.DB.prepare(
           "SELECT code,meta,views,created FROM notes ORDER BY created DESC LIMIT 500").all();
