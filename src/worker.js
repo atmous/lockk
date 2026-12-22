@@ -73,7 +73,7 @@ export default {
       }
       if (p === "/api/notes" && req.method === "POST") {
         const b = await req.json().catch(() => null);
-        if (!b || typeof b.data !== "string" || b.data.length > 400000 || typeof b.meta !== "string")
+        if (!b || typeof b.data !== "string" || b.data.length > 150000 || typeof b.meta !== "string")
           return json({ error: "bad note" }, 400);
         for (let i = 0; i < 8; i++) {
           const code = newCode();
