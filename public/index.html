@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>enote</title>
+<title>locklock</title>
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box}
 body{margin:0;background:#0f1113;color:#d5dbe1;font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;display:flex;justify-content:center;padding:6vh 16px}
@@ -21,7 +21,7 @@ select{background:#16191d;color:#d5dbe1;border:1px solid #262c33;border-radius:6
 .err{color:#e09a9a;font-size:13px;margin-top:10px}
 h2{font-size:14px;color:#7d8791;margin:30px 0 6px;font-weight:600}
 </style></head><body><main>
-<h1>enote</h1>
+<h1>locklock</h1>
 <div class="sub">短码便签，浏览器端加密。分享直链后面带钥匙，服务器只存密文。</div>
 
 <div id="read" style="display:none">
@@ -59,7 +59,7 @@ async function derive(pw,salt){
   return bits;
 }
 async function vaultKey(pw){
-  const bits=await derive(pw,'enote-vault-v1');
+  const bits=await derive(pw,'locklock-vault-v1');
   return crypto.subtle.importKey('raw',bits,{name:'AES-GCM'},false,['encrypt','decrypt']);
 }
 async function encWith(key,plain){
@@ -71,7 +71,7 @@ async function decWith(key,payload){
   const [iv,ct]=payload.split('.');
   return dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64u(iv)},key,unb64u(ct)));
 }
-let token=sessionStorage.getItem('enote-token')||'';
+let token=sessionStorage.getItem('locklock-token')||'';
 let vk=null;
 const api=(path,opt={})=>fetch(path,{...opt,headers:{'content-type':'application/json',authorization:'Bearer '+token,...(opt.headers||{})}});
 
@@ -99,18 +99,18 @@ async function initAuth(){
   $('loginBtn').onclick=async()=>{
     const pw=$('pw').value;
     if(pw.length<12){$('authErr').textContent='密码至少 12 位，建议随机强密码。';return;}
-    const authKey=b64u(await derive(pw,'enote-auth-v1'));
+    const authKey=b64u(await derive(pw,'locklock-auth-v1'));
     if(!bootstrapped)await fetch('/api/bootstrap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({authKey})});
     const r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({authKey})});
     if(!r.ok){$('authErr').textContent='密码不对。';return;}
-    token=(await r.json()).token;sessionStorage.setItem('enote-token',token);
+    token=(await r.json()).token;sessionStorage.setItem('locklock-token',token);
     vk=await vaultKey(pw);
     $('auth').style.display='none';$('admin').style.display='block';
     loadList();
   };
   $('pw').onkeydown=e=>{if(e.key==='Enter')$('loginBtn').click();};
 }
-$('logout').onclick=()=>{sessionStorage.removeItem('enote-token');location.reload();};
+$('logout').onclick=()=>{sessionStorage.removeItem('locklock-token');location.reload();};
 $('create').onclick=async()=>{
   const text=$('text').value;if(!text)return;
   if(new Blob([text]).size>100000){$('err').textContent='单条最大 100KB，当前超了。';return;}
