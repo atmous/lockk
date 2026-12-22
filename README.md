@@ -1,4 +1,4 @@
-# enote
+# locklock
 
 Short-code encrypted notes with a management UI.
 
@@ -10,7 +10,7 @@ Short-code encrypted notes with a management UI.
   server keeps ciphertext and a password verifier only.
 - No auto-expiry: notes live until deleted in the admin UI. View counts shown there.
 
-Live: https://enote-b1u.pages.dev
+Live: https://locklock-b1u.pages.dev
 
 Deploy: Cloudflare Pages (advanced mode `_worker.js`), bind D1 as `DB`
 with tables `settings(k,v)` and
