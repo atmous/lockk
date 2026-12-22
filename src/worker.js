@@ -1,4 +1,4 @@
-// enote: short-code encrypted notes with a management UI.
+// locklock: short-code encrypted notes with a management UI.
 // Content is encrypted in the browser; the share link carries the key in
 // its fragment. The server stores ciphertext and a password verifier only.
 const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json", "cache-control": "no-store" } });
