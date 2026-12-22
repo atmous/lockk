@@ -1,7 +1,14 @@
 // lockk: short-code encrypted notes with a management UI.
 // Content is encrypted in the browser; the share link carries the key in
 // its fragment. The server stores ciphertext and a password verifier only.
-const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } });
+function timingSafeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+const randomHex = n => [...crypto.getRandomValues(new Uint8Array(n))].map(x => x.toString(16).padStart(2, "0")).join("");
 const enc = new TextEncoder();
 async function sha256hex(s) {
   const b = await crypto.subtle.digest("SHA-256", enc.encode(s));
@@ -22,18 +29,31 @@ async function getSetting(env, k) {
   const r = await env.DB.prepare("SELECT v FROM settings WHERE k=?").bind(k).first();
   return r ? r.v : null;
 }
-async function deriveAuthKey(pw) {
+async function deriveAuthKey(pw, salt) {
   const km = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt: enc.encode("lockk-auth-v1"), iterations: 100000, hash: "SHA-256" }, km, 256);
+    { name: "PBKDF2", salt: enc.encode(salt ? "lockk-auth-v2:" + salt : "lockk-auth-v1"), iterations: 100000, hash: "SHA-256" }, km, 256);
   return btoa(String.fromCharCode(...new Uint8Array(bits))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 async function ensureSeed(env) {
-  if (await getSetting(env, "verifier")) return;
-  const secret = [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, "0")).join("");
+  if (await getSetting(env, "verifier")) {
+    // Migration: an instance still on the initial password gets a
+    // per-instance salt and a fresh initial verifier. An instance whose
+    // password was already set keeps the v1 derivation (salt stays null).
+    if (!(await getSetting(env, "salt")) && (await getSetting(env, "force_change")) === "1") {
+      const salt = randomHex(16);
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO settings(k,v) VALUES('salt',?)").bind(salt),
+        env.DB.prepare("UPDATE settings SET v=? WHERE k='verifier'").bind(await sha256hex(await deriveAuthKey("123456", salt))),
+      ]);
+    }
+    return;
+  }
+  const salt = randomHex(16);
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO settings(k,v) VALUES('verifier',?)").bind(await sha256hex(await deriveAuthKey("123456"))),
-    env.DB.prepare("INSERT INTO settings(k,v) VALUES('secret',?)").bind(secret),
+    env.DB.prepare("INSERT INTO settings(k,v) VALUES('verifier',?)").bind(await sha256hex(await deriveAuthKey("123456", salt))),
+    env.DB.prepare("INSERT INTO settings(k,v) VALUES('secret',?)").bind(randomHex(32)),
+    env.DB.prepare("INSERT INTO settings(k,v) VALUES('salt',?)").bind(salt),
     env.DB.prepare("INSERT INTO settings(k,v) VALUES('force_change','1')"),
   ]);
 }
@@ -42,7 +62,7 @@ async function authed(req, env) {
   const [exp, sig] = t.split(".");
   if (!exp || !sig || Date.now() > +exp) return false;
   const secret = await getSetting(env, "secret");
-  return secret && sig === await hmacHex(secret, exp);
+  return !!secret && timingSafeEqual(sig, await hmacHex(secret, exp));
 }
 
 export default {
@@ -51,12 +71,12 @@ export default {
     const p = url.pathname;
     await ensureSeed(env);
     if (p === "/api/status") {
-      return json({ forceChange: (await getSetting(env, "force_change")) === "1" });
+      return json({ forceChange: (await getSetting(env, "force_change")) === "1", salt: await getSetting(env, "salt") });
     }
     if (p === "/api/login" && req.method === "POST") {
       const { authKey } = await req.json().catch(() => ({}));
       const verifier = await getSetting(env, "verifier");
-      if (!verifier || !authKey || await sha256hex(authKey) !== verifier) return json({ error: "wrong password" }, 401);
+      if (!verifier || !authKey || !timingSafeEqual(await sha256hex(authKey), verifier)) return json({ error: "wrong password" }, 401);
       const exp = String(Date.now() + 7 * 864e5);
       const token = exp + "." + await hmacHex(await getSetting(env, "secret"), exp);
       return json({ token, mustChange: (await getSetting(env, "force_change")) === "1" });
@@ -71,23 +91,27 @@ export default {
     }
     if (p === "/api/password" && req.method === "POST") {
       if (!await authed(req, env)) return json({ error: "unauthorized" }, 401);
-      const { newAuthKey } = await req.json().catch(() => ({}));
+      const { currentAuthKey, newAuthKey, metas } = await req.json().catch(() => ({}));
+      const verifier = await getSetting(env, "verifier");
+      if (!currentAuthKey || !timingSafeEqual(await sha256hex(currentAuthKey), verifier || ""))
+        return json({ error: "wrong password" }, 401);
       if (!newAuthKey || newAuthKey.length < 32) return json({ error: "bad key" }, 400);
+      const list = metas === undefined ? [] : metas;
+      if (!Array.isArray(list) || list.length > 500 ||
+          list.some(m => !m || !/^[a-z0-9]{6}$/.test(m.code || "") || typeof m.meta !== "string" || m.meta.length > 10000))
+        return json({ error: "bad meta" }, 400);
+      const secret = randomHex(32);
       await env.DB.batch([
+        ...list.map(m => env.DB.prepare("UPDATE notes SET meta=? WHERE code=?").bind(m.meta, m.code)),
         env.DB.prepare("UPDATE settings SET v=? WHERE k='verifier'").bind(await sha256hex(newAuthKey)),
         env.DB.prepare("UPDATE settings SET v='0' WHERE k='force_change'"),
+        env.DB.prepare("UPDATE settings SET v=? WHERE k='secret'").bind(secret),
       ]);
-      return json({ ok: true });
+      const exp = String(Date.now() + 7 * 864e5);
+      return json({ ok: true, token: exp + "." + await hmacHex(secret, exp) });
     }
     if (p.startsWith("/api/notes")) {
       if (!await authed(req, env)) return json({ error: "unauthorized" }, 401);
-      const mm = p.match(/^\/api\/notes\/([a-z0-9]{6})\/meta$/);
-      if (mm && req.method === "POST") {
-        const { meta } = await req.json().catch(() => ({}));
-        if (typeof meta !== "string") return json({ error: "bad meta" }, 400);
-        await env.DB.prepare("UPDATE notes SET meta=? WHERE code=?").bind(meta, mm[1]).run();
-        return json({ ok: true });
-      }
       if ((await getSetting(env, "force_change")) === "1" && req.method !== "GET")
         return json({ error: "password change required" }, 403);
       if (p === "/api/notes" && req.method === "GET") {
@@ -97,7 +121,7 @@ export default {
       }
       if (p === "/api/notes" && req.method === "POST") {
         const b = await req.json().catch(() => null);
-        if (!b || typeof b.data !== "string" || b.data.length > 150000 || typeof b.meta !== "string")
+        if (!b || typeof b.data !== "string" || b.data.length > 150000 || typeof b.meta !== "string" || b.meta.length > 10000)
           return json({ error: "bad note" }, 400);
         for (let i = 0; i < 8; i++) {
           const code = newCode();
@@ -114,6 +138,13 @@ export default {
         return json({ ok: true });
       }
     }
-    return new Response(HTML, { headers: { "content-type": "text/html;charset=utf-8" } });
+    if (p.startsWith("/api/")) return json({ error: "not found" }, 404);
+    return new Response(HTML, { headers: {
+      "content-type": "text/html;charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    } });
   }
 };
