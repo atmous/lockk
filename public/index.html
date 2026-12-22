@@ -34,6 +34,13 @@ h2{font-size:14px;color:#7d8791;margin:30px 0 6px;font-weight:600}
 <div class="err" id="authErr"></div>
 </div>
 
+<div id="change" style="display:none">
+<div class="warn">首次登录必须改密码。改完才能用后台；已有便签的标题和钥匙会自动用新密码重新上锁。</div>
+<input type="password" id="newPw" placeholder="新密码（至少 12 位，建议随机强密码）">
+<div class="row"><button id="changeBtn">改密码</button></div>
+<div class="err" id="changeErr"></div>
+</div>
+
 <div id="admin" style="display:none">
 <input type="text" id="title" placeholder="标题（只在管理界面可见，加密存储）">
 <div style="height:10px"></div>
@@ -55,7 +62,7 @@ const b64u=b=>{const u=new Uint8Array(b);let s='';for(let i=0;i<u.length;i+=3276
 const unb64u=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 async function derive(pw,salt){
   const km=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits','deriveKey']);
-  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:200000,hash:'SHA-256'},km,256);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},km,256);
   return bits;
 }
 async function vaultKey(pw){
@@ -95,23 +102,46 @@ if(rm&&location.hash.length>10){
   initAuth();
 }
 async function initAuth(){
-  const {bootstrapped}=await (await fetch('/api/status')).json();
+  const {forceChange}=await (await fetch('/api/status')).json();
   $('auth').style.display='block';
-  $('authHint').textContent=bootstrapped?'':'首次使用：设置管理密码（请用随机强密码，忘了数据打不开）';
-  $('loginBtn').textContent=bootstrapped?'进入管理':'设置密码并进入';
+  $('authHint').textContent=forceChange?'初始密码 123456，登录后强制改':'';
   $('loginBtn').onclick=async()=>{
     const pw=$('pw').value;
-    if(pw.length<12){$('authErr').textContent='密码至少 12 位，建议随机强密码。';return;}
+    if(!pw)return;
     const authKey=b64u(await derive(pw,'lockk-auth-v1'));
-    if(!bootstrapped)await fetch('/api/bootstrap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({authKey})});
     const r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({authKey})});
     if(!r.ok){$('authErr').textContent='密码不对。';return;}
-    token=(await r.json()).token;sessionStorage.setItem('lockk-token',token);
+    const res=await r.json();
+    token=res.token;sessionStorage.setItem('lockk-token',token);
     vk=await vaultKey(pw);
-    $('auth').style.display='none';$('admin').style.display='block';
-    loadList();
+    $('auth').style.display='none';
+    if(res.mustChange){$('change').style.display='block';}
+    else{$('admin').style.display='block';loadList();}
   };
   $('pw').onkeydown=e=>{if(e.key==='Enter')$('loginBtn').click();};
+  $('changeBtn').onclick=async()=>{
+    const np=$('newPw').value;
+    if(np.length<12){$('changeErr').textContent='新密码至少 12 位，建议随机强密码。';return;}
+    if(np==='123456'){$('changeErr').textContent='不能还用初始密码。';return;}
+    const newVk=await vaultKey(np);
+    // rewrap note metadata under the new password first
+    const lr=await api('/api/notes');
+    if(lr.ok){
+      const {notes}=await lr.json();
+      for(const n of notes){
+        try{
+          const plain=await decWith(vk,n.meta);
+          await api('/api/notes/'+n.code+'/meta',{method:'POST',body:JSON.stringify({meta:await encWith(newVk,plain)})});
+        }catch(e){}
+      }
+    }
+    const newAuthKey=b64u(await derive(np,'lockk-auth-v1'));
+    const r=await api('/api/password',{method:'POST',body:JSON.stringify({newAuthKey})});
+    if(!r.ok){$('changeErr').textContent='改密码失败。';return;}
+    vk=newVk;
+    $('change').style.display='none';$('admin').style.display='block';
+    loadList();
+  };
 }
 $('logout').onclick=()=>{sessionStorage.removeItem('lockk-token');location.reload();};
 $('create').onclick=async()=>{
