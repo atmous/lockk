@@ -59,29 +59,27 @@ export default {
     // public read by short code: returns ciphertext only
     const nm = p.match(/^\/api\/n\/([a-z0-9]{6})$/);
     if (nm && req.method === "GET") {
-      const row = await env.DB.prepare("SELECT data,burn,expires FROM notes WHERE code=?").bind(nm[1]).first();
-      if (!row || (row.expires && Date.now() > row.expires)) return json({ error: "gone" }, 404);
+      const row = await env.DB.prepare("SELECT data FROM notes WHERE code=?").bind(nm[1]).first();
+      if (!row) return json({ error: "gone" }, 404);
       await env.DB.prepare("UPDATE notes SET views=views+1 WHERE code=?").bind(nm[1]).run();
-      if (row.burn) await env.DB.prepare("DELETE FROM notes WHERE code=?").bind(nm[1]).run();
-      return json({ data: row.data, burn: !!row.burn });
+      return json({ data: row.data });
     }
     if (p.startsWith("/api/notes")) {
       if (!await authed(req, env)) return json({ error: "unauthorized" }, 401);
       if (p === "/api/notes" && req.method === "GET") {
         const { results } = await env.DB.prepare(
-          "SELECT code,meta,burn,views,created,expires FROM notes ORDER BY created DESC LIMIT 500").all();
+          "SELECT code,meta,views,created FROM notes ORDER BY created DESC LIMIT 500").all();
         return json({ notes: results });
       }
       if (p === "/api/notes" && req.method === "POST") {
         const b = await req.json().catch(() => null);
         if (!b || typeof b.data !== "string" || b.data.length > 400000 || typeof b.meta !== "string")
           return json({ error: "bad note" }, 400);
-        const expires = b.ttlDays ? Date.now() + Math.min(b.ttlDays, 365) * 864e5 : null;
         for (let i = 0; i < 8; i++) {
           const code = newCode();
           try {
-            await env.DB.prepare("INSERT INTO notes(code,data,meta,burn,views,created,expires) VALUES(?,?,?,?,0,?,?)")
-              .bind(code, b.data, b.meta, b.burn ? 1 : 0, Date.now(), expires).run();
+            await env.DB.prepare("INSERT INTO notes(code,data,meta,burn,views,created,expires) VALUES(?,?,?,0,0,?,NULL)")
+              .bind(code, b.data, b.meta, Date.now()).run();
             return json({ code });
           } catch (e) { if (i === 7) throw e; }
         }
