@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>enote</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#0f1113;color:#d5dbe1;font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;display:flex;justify-content:center;padding:6vh 16px}
+main{width:min(680px,100%)}
+h1{font-size:18px;margin:0 0 2px}.sub{color:#7d8791;font-size:13px;margin-bottom:26px}
+textarea,input[type=text],input[type=password]{width:100%;background:#16191d;border:1px solid #262c33;border-radius:8px;color:#e8edf1;padding:11px 12px;font:inherit}
+textarea{min-height:150px;resize:vertical}
+button{background:#1c2b21;color:#8fd6a8;border:1px solid #2a4a35;border-radius:8px;padding:9px 18px;font:inherit;cursor:pointer}
+button.ghost{background:#16191d;color:#aeb8c0;border-color:#262c33}
+button.danger{background:#2b1c1c;color:#e09a9a;border-color:#4a2a2a}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;font-size:13px;color:#7d8791}
+select{background:#16191d;color:#d5dbe1;border:1px solid #262c33;border-radius:6px;padding:6px;font:inherit}
+.item{border:1px solid #262c33;border-radius:10px;padding:12px 14px;margin-top:10px;background:#131619}
+.item .t{font-weight:600}.item .m{color:#7d8791;font-size:12px;margin-top:2px;word-break:break-all}
+.item .ops{display:flex;gap:8px;margin-top:9px}.item .ops button{padding:5px 12px;font-size:13px}
+#view{white-space:pre-wrap;background:#131619;border:1px solid #262c33;border-radius:10px;padding:18px;min-height:100px}
+.warn{color:#e0b98f;font-size:13px;margin-bottom:12px}
+.err{color:#e09a9a;font-size:13px;margin-top:10px}
+h2{font-size:14px;color:#7d8791;margin:30px 0 6px;font-weight:600}
+</style></head><body><main>
+<h1>enote</h1>
+<div class="sub">短码便签，浏览器端加密。分享直链后面带钥匙，服务器只存密文。</div>
+
+<div id="read" style="display:none">
+<div class="warn" id="warn"></div><div id="view">解密中…</div>
+</div>
+
+<div id="auth" style="display:none">
+<input type="password" id="pw" placeholder="管理密码">
+<div class="row"><button id="loginBtn">进入管理</button><span id="authHint"></span></div>
+<div class="err" id="authErr"></div>
+</div>
+
+<div id="admin" style="display:none">
+<input type="text" id="title" placeholder="标题（只在管理界面可见，加密存储）">
+<div style="height:10px"></div>
+<textarea id="text" placeholder="便签内容，支持 Markdown 原文"></textarea>
+<div class="row">
+<label>有效期 <select id="ttl"><option value="0">不过期</option><option value="1">1 天</option><option value="7">7 天</option><option value="30" selected>30 天</option><option value="90">90 天</option></select></label>
+<label><input type="checkbox" id="burn"> 阅后即焚</label>
+<button id="create">创建便签</button>
+<button class="ghost" id="logout">退出</button>
+</div>
+<div class="err" id="err"></div>
+<h2>全部便签</h2>
+<div id="list"></div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const enc=new TextEncoder(),dec=new TextDecoder();
+const b64u=b=>{const u=new Uint8Array(b);let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode(...u.subarray(i,i+32768));
+  return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
+const unb64u=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+async function derive(pw,salt){
+  const km=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits','deriveKey']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:200000,hash:'SHA-256'},km,256);
+  return bits;
+}
+async function vaultKey(pw){
+  const bits=await derive(pw,'enote-vault-v1');
+  return crypto.subtle.importKey('raw',bits,{name:'AES-GCM'},false,['encrypt','decrypt']);
+}
+async function encWith(key,plain){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(plain));
+  return b64u(iv)+'.'+b64u(ct);
+}
+async function decWith(key,payload){
+  const [iv,ct]=payload.split('.');
+  return dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64u(iv)},key,unb64u(ct)));
+}
+let token=sessionStorage.getItem('enote-token')||'';
+let vk=null;
+const api=(path,opt={})=>fetch(path,{...opt,headers:{'content-type':'application/json',authorization:'Bearer '+token,...(opt.headers||{})}});
+
+// ---- read mode: /<code>#<key> ----
+const rm=location.pathname.match(/^\/([a-z0-9]{6})$/);
+if(rm&&location.hash.length>10){
+  $('read').style.display='block';
+  (async()=>{
+    const r=await fetch('/api/n/'+rm[1]);
+    if(!r.ok){$('view').textContent='不存在，或已过期，或已被焚毁。';return;}
+    const {data,burn}=await r.json();
+    try{
+      const key=await crypto.subtle.importKey('raw',unb64u(location.hash.slice(1)),{name:'AES-GCM'},false,['decrypt']);
+      $('view').textContent=await decWith(key,data);
+      if(burn)$('warn').textContent='阅后即焚：这份已经销毁，关掉就没了。';
+    }catch(e){$('view').textContent='钥匙不对，解不开。';}
+  })();
+}else{
+  initAuth();
+}
+async function initAuth(){
+  const {bootstrapped}=await (await fetch('/api/status')).json();
+  $('auth').style.display='block';
+  $('authHint').textContent=bootstrapped?'':'首次使用：设置管理密码（请用随机强密码，忘了数据打不开）';
+  $('loginBtn').textContent=bootstrapped?'进入管理':'设置密码并进入';
+  $('loginBtn').onclick=async()=>{
+    const pw=$('pw').value;
+    if(pw.length<12){$('authErr').textContent='密码至少 12 位，建议随机强密码。';return;}
+    const authKey=b64u(await derive(pw,'enote-auth-v1'));
+    if(!bootstrapped)await fetch('/api/bootstrap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({authKey})});
+    const r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({authKey})});
+    if(!r.ok){$('authErr').textContent='密码不对。';return;}
+    token=(await r.json()).token;sessionStorage.setItem('enote-token',token);
+    vk=await vaultKey(pw);
+    $('auth').style.display='none';$('admin').style.display='block';
+    loadList();
+  };
+  $('pw').onkeydown=e=>{if(e.key==='Enter')$('loginBtn').click();};
+}
+$('logout').onclick=()=>{sessionStorage.removeItem('enote-token');location.reload();};
+$('create').onclick=async()=>{
+  const text=$('text').value;if(!text)return;
+  const noteKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']);
+  const data=await encWith(noteKey,text);
+  const rawKey=b64u(await crypto.subtle.exportKey('raw',noteKey));
+  const meta=await encWith(vk,JSON.stringify({title:$('title').value||text.slice(0,30),key:rawKey}));
+  const r=await api('/api/notes',{method:'POST',body:JSON.stringify({data,meta,burn:$('burn').checked,ttlDays:+$('ttl').value})});
+  if(!r.ok){$('err').textContent='创建失败，内容未丢失。';return;}
+  $('text').value='';$('title').value='';$('err').textContent='';
+  loadList();
+};
+async function loadList(){
+  const r=await api('/api/notes');
+  if(!r.ok){location.reload();return;}
+  const {notes}=await r.json();
+  const list=$('list');list.innerHTML=notes.length?'':'<div class="sub">还没有便签。</div>';
+  for(const n of notes){
+    let title='(解不开)',key='';
+    try{const m=JSON.parse(await decWith(vk,n.meta));title=m.title;key=m.key;}catch(e){}
+    const link=location.origin+'/'+n.code+'#'+key;
+    const div=document.createElement('div');div.className='item';
+    const exp=n.expires?new Date(n.expires).toLocaleDateString():'不过期';
+    div.innerHTML='<div class="t"></div><div class="m"></div><div class="ops">'+
+      '<button class="ghost cp">复制直链</button><button class="ghost op">打开</button>'+
+      '<button class="danger del">删除</button></div>';
+    div.querySelector('.t').textContent=title;
+    div.querySelector('.m').textContent='/'+n.code+' · '+new Date(n.created).toLocaleString()+
+      ' · 访问 '+n.views+' 次 · '+(n.burn?'阅后即焚 · ':'')+'到期 '+exp;
+    div.querySelector('.cp').onclick=e=>{navigator.clipboard.writeText(link);e.target.textContent='已复制';};
+    div.querySelector('.op').onclick=()=>window.open(link,'_blank');
+    div.querySelector('.del').onclick=async()=>{if(confirm('删除这条便签？')){await api('/api/notes/'+n.code,{method:'DELETE'});loadList();}};
+    list.appendChild(div);
+  }
+}
+</script></main></body></html>
