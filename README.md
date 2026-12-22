@@ -15,4 +15,4 @@ Live: https://lockk-b1u.pages.dev
 Deploy: Cloudflare Pages (advanced mode `_worker.js`), bind D1 as `DB`
 with tables `settings(k,v)` and
 `notes(code,data,meta,burn,views,created,expires)`.
-First visit sets the management password.
+Initial password is 123456 (no username); first login forces a change.
