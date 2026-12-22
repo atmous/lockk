@@ -8,7 +8,7 @@ Short-code encrypted notes with a management UI.
 - The management UI is unlocked with a password; titles and note keys are
   stored wrapped under a key derived from that password (PBKDF2). The
   server keeps ciphertext and a password verifier only.
-- Optional expiry and burn-after-reading. View counts in the admin list.
+- No auto-expiry: notes live until deleted in the admin UI. View counts shown there.
 
 Live: https://enote-b1u.pages.dev
 
