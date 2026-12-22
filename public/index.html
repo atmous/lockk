@@ -76,17 +76,20 @@ let vk=null;
 const api=(path,opt={})=>fetch(path,{...opt,headers:{'content-type':'application/json',authorization:'Bearer '+token,...(opt.headers||{})}});
 
 // ---- read mode: /<code>#<key> ----
-const rm=location.pathname.match(/^\/([a-z0-9]{6})$/);
+const rm=location.pathname.match(/^\/([a-z0-9]{6})(\.md)?$/);
 if(rm&&location.hash.length>10){
-  $('read').style.display='block';
+  // direct link: the page IS the note body, nothing else
+  document.body.innerHTML='';
+  document.body.style.cssText='margin:0;padding:16px;background:#fff;color:#111;font:14px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word';
+  document.title=rm[1];
   (async()=>{
     const r=await fetch('/api/n/'+rm[1]);
-    if(!r.ok){$('view').textContent='不存在，或已过期，或已被焚毁。';return;}
+    if(!r.ok){document.body.textContent='not found';return;}
     const {data}=await r.json();
     try{
       const key=await crypto.subtle.importKey('raw',unb64u(location.hash.slice(1)),{name:'AES-GCM'},false,['decrypt']);
-      $('view').textContent=await decWith(key,data);
-    }catch(e){$('view').textContent='钥匙不对，解不开。';}
+      document.body.textContent=await decWith(key,data);
+    }catch(e){document.body.textContent='wrong key';}
   })();
 }else{
   initAuth();
